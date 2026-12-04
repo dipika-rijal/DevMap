@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import type { AnalysisResponse, SourceResponse } from "./vite-env";
 
 type Screen = "import" | "map" | "guide" | "evaluation";
-type ModuleId = "api" | "auth" | "orders" | "users" | "db";
+type ModuleId = string;
 type MapView = "Modules" | "Dependencies" | "Entry points";
 type GuideTab = "Overview" | "Dependencies" | "Key files";
 type KeyFile = { name: string; lines: number; note: string };
@@ -13,148 +14,92 @@ type ModuleData = {
   imports: ModuleId[];
   keyFiles: KeyFile[];
 };
+type GraphEdge = { from: ModuleId; to: ModuleId };
+type AnalysisState = {
+  moduleData: Record<ModuleId, ModuleData>;
+  moduleIds: ModuleId[];
+  graphEdges: GraphEdge[];
+  entryModules: Set<ModuleId>;
+};
 type AIContext = { screen: Screen; module?: ModuleId; text?: string };
 type Message = { role: "user" | "assistant"; text: string };
 
-const moduleData: Record<ModuleId, ModuleData> = {
-  api: {
-    id: "api",
-    files: 8,
-    summary:
-      "The API module receives web requests and sends them to the right part of the service.",
-    entryFile: "api/index.ts",
-    imports: ["auth", "orders", "users"],
-    keyFiles: [
-      { name: "api/index.ts", lines: 48, note: "Starts the web server and registers routes." },
-      { name: "api/router.ts", lines: 92, note: "Connects request paths to module handlers." },
-      { name: "api/errors.ts", lines: 41, note: "Turns application errors into clear responses." },
-    ],
-  },
-  auth: {
-    id: "auth",
-    files: 6,
-    summary: "The auth module handles login, checks passwords and creates access tokens.",
-    entryFile: "auth/index.ts",
-    imports: ["users"],
-    keyFiles: [
-      { name: "auth/index.ts", lines: 34, note: "Exports the login and token functions." },
-      { name: "auth/login.ts", lines: 86, note: "Checks credentials and starts a session." },
-      { name: "auth/tokens.ts", lines: 64, note: "Creates and validates access tokens." },
-    ],
-  },
-  orders: {
-    id: "orders",
-    files: 12,
-    summary: "The orders module creates orders, checks their owners and updates their status.",
-    entryFile: "orders/index.ts",
-    imports: ["users", "db"],
-    keyFiles: [
-      { name: "orders/index.ts", lines: 42, note: "Exports the order operations." },
-      { name: "orders/service.ts", lines: 118, note: "Contains order creation and update logic." },
-      { name: "orders/types.ts", lines: 67, note: "Defines order data and status values." },
-    ],
-  },
-  users: {
-    id: "users",
-    files: 9,
-    summary: "The users module manages accounts, profile details and user lookups.",
-    entryFile: "users/index.ts",
-    imports: ["db"],
-    keyFiles: [
-      { name: "users/index.ts", lines: 31, note: "Exports the account and profile functions." },
-      { name: "users/service.ts", lines: 104, note: "Reads and updates user profiles." },
-      { name: "users/model.ts", lines: 58, note: "Defines the user record shape." },
-    ],
-  },
-  db: {
-    id: "db",
-    files: 5,
-    summary:
-      "The database module opens the database connection and provides reusable query helpers.",
-    entryFile: "db/index.ts",
-    imports: [],
-    keyFiles: [
-      { name: "db/index.ts", lines: 28, note: "Exports the shared database client." },
-      { name: "db/connection.ts", lines: 73, note: "Opens and closes database connections." },
-      { name: "db/query.ts", lines: 81, note: "Provides common query helpers." },
-    ],
-  },
+const aiSummaries: Record<ModuleId, string> = {
+  api: "The API module receives web requests and sends them to the right part of the service.",
+  auth: "The auth module handles login, checks passwords and creates access tokens.",
+  orders: "The orders module creates orders, checks their owners and updates their status.",
+  users: "The users module manages accounts, profile details and user lookups.",
+  db: "The database module opens the database connection and provides reusable query helpers.",
 };
-
-const moduleIds = Object.keys(moduleData) as ModuleId[];
-const usedBy = (id: ModuleId) =>
-  moduleIds.filter((candidate) => moduleData[candidate].imports.includes(id));
 const localModels = ["qwen3.5:9b", "granite4.2:8b", "gemma4:e4b", "qwen2.5-coder:7b"];
-const recentProjects = [
-  { name: "shop-backend", path: "~/projects/shop-backend", status: "Analysed 2 days ago" },
-  { name: "chat-app", path: "~/projects/chat-app", status: "Analysed 1 week ago" },
-  { name: "billing-api", path: "~/projects/billing-api", status: "Analysed 3 weeks ago" },
-];
-const graphNodes: Record<ModuleId, { x: number; y: number }> = {
-  api: { x: 237, y: 24 },
-  auth: { x: 90, y: 154 },
-  orders: { x: 380, y: 154 },
-  users: { x: 237, y: 280 },
-  db: { x: 237, y: 410 },
+const emptyAnalysis: AnalysisState = {
+  moduleData: {},
+  moduleIds: [],
+  graphEdges: [],
+  entryModules: new Set(),
 };
-const graphEdges: {
-  from: ModuleId;
-  to: ModuleId;
-  label: string;
-  path: string;
-  labelX: number;
-  labelY: number;
-}[] = [
-  {
-    from: "api",
-    to: "auth",
-    label: "login",
-    path: "M260 88 V115 H153 V154",
-    labelX: 205,
-    labelY: 111,
-  },
-  {
-    from: "api",
-    to: "orders",
-    label: "checkout",
-    path: "M300 88 V125 H443 V154",
-    labelX: 375,
-    labelY: 121,
-  },
-  {
-    from: "api",
-    to: "users",
-    label: "profile",
-    path: "M237 59 H30 V312 H237",
-    labelX: 72,
-    labelY: 308,
-  },
-  {
-    from: "auth",
-    to: "users",
-    label: "lookup",
-    path: "M153 218 V245 H270 V280",
-    labelX: 212,
-    labelY: 241,
-  },
-  {
-    from: "orders",
-    to: "users",
-    label: "owner",
-    path: "M443 218 V250 H330 V280",
-    labelX: 386,
-    labelY: 246,
-  },
-  {
-    from: "orders",
-    to: "db",
-    label: "queries",
-    path: "M485 218 V380 H350 V410",
-    labelX: 414,
-    labelY: 376,
-  },
-  { from: "users", to: "db", label: "records", path: "M285 344 V410", labelX: 285, labelY: 374 },
-];
+const AnalysisContext = createContext<AnalysisState>(emptyAnalysis);
+const useAnalysis = () => useContext(AnalysisContext);
+
+function moduleForPath(filePath: string): ModuleId {
+  return filePath.includes("/") ? filePath.split("/")[0] : "Project root";
+}
+
+function buildAnalysisData(result: AnalysisResponse): AnalysisState {
+  const groups = new Map<ModuleId, AnalysisResponse["nodes"]>();
+  const fileModules = new Map<string, ModuleId>();
+  for (const node of result.nodes) {
+    const id = moduleForPath(node.path);
+    const files = groups.get(id) ?? [];
+    files.push(node);
+    groups.set(id, files);
+    fileModules.set(node.path, id);
+  }
+
+  const imports = new Map<ModuleId, Set<ModuleId>>();
+  const graphEdges = new Map<string, GraphEdge>();
+  for (const edge of result.edges) {
+    const from = fileModules.get(edge.source);
+    const to = fileModules.get(edge.target);
+    if (!from || !to || from === to) continue;
+    const moduleImports = imports.get(from) ?? new Set<ModuleId>();
+    moduleImports.add(to);
+    imports.set(from, moduleImports);
+    graphEdges.set(`${from}:${to}`, { from, to });
+  }
+
+  const moduleIds = [...groups.keys()].sort();
+  const entryModules = new Set(
+    result.entry_points.map(moduleForPath).filter((id) => groups.has(id)),
+  );
+  const moduleData = Object.fromEntries(
+    moduleIds.map((id) => {
+      const files = groups.get(id)!.sort((a, b) => a.path.localeCompare(b.path));
+      const entry = files.find((file) => result.entry_points.includes(file.path)) ?? files[0];
+      return [
+        id,
+        {
+          id,
+          files: files.length,
+          summary:
+            aiSummaries[id] ?? `The ${id} module contains ${files.length} Python source files.`,
+          entryFile: entry.path,
+          imports: [...(imports.get(id) ?? [])].sort(),
+          keyFiles: files.slice(0, 3).map((file) => ({
+            name: file.path,
+            lines: file.line_count,
+            note: `${file.functions.length} functions, ${file.classes.length} classes.`,
+          })),
+        } satisfies ModuleData,
+      ];
+    }),
+  ) as Record<ModuleId, ModuleData>;
+
+  return { moduleData, moduleIds, graphEdges: [...graphEdges.values()], entryModules };
+}
+
+const usedBy = (moduleData: Record<ModuleId, ModuleData>, moduleIds: ModuleId[], id: ModuleId) =>
+  moduleIds.filter((candidate) => moduleData[candidate].imports.includes(id));
 
 function SourcePreviewModal({
   preview,
@@ -163,6 +108,10 @@ function SourcePreviewModal({
   preview: { name: string; lineRange: string };
   onClose: () => void;
 }) {
+  const [source, setSource] = useState<SourceResponse | null>(null);
+  const [sourceError, setSourceError] = useState("");
+  const [loading, setLoading] = useState(true);
+
   useEffect(() => {
     const closeOnEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -170,6 +119,32 @@ function SourcePreviewModal({
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [onClose]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const range = preview.lineRange.match(/lines\s+(\d+)-(\d+)/i);
+    const startLine = range ? Number(range[1]) : 1;
+    const endLine = range ? Number(range[2]) : startLine + 99;
+    setLoading(true);
+    setSourceError("");
+    window.devmap
+      .getSource({ path: preview.name, start_line: startLine, end_line: endLine })
+      .then((result) => {
+        if (!cancelled) setSource(result);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setSourceError(error instanceof Error ? error.message : "Could not load source lines.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [preview]);
+
   return (
     <div className="source-overlay" role="dialog" aria-modal="true" aria-label="Source preview">
       <div className="source-modal">
@@ -184,11 +159,17 @@ function SourcePreviewModal({
           </button>
         </div>
         <div className="source-body">
-          <div className="source-code-block">
-            <span className="source-placeholder">
-              — source lines shown here in the full build —
-            </span>
-          </div>
+          <pre className="source-code-block">
+            <code>
+              {loading
+                ? "Loading source…"
+                : sourceError ||
+                  source?.lines
+                    .map((line, index) => `${source.start_line + index}: ${line}`)
+                    .join("\n") ||
+                  "No source lines in this range."}
+            </code>
+          </pre>
           <p className="source-readonly-note">Read-only. Code is never executed.</p>
         </div>
       </div>
@@ -264,44 +245,46 @@ function ScreenMarker({ children }: { children: string }) {
   return <div className="screen-marker">{children}</div>;
 }
 
-function ImportScreen({ onComplete }: { onComplete: (projectName: string) => void }) {
+function ImportScreen({
+  onComplete,
+}: {
+  onComplete: (folder: { name: string; path: string }, analysis: AnalysisState) => void;
+}) {
   const [folder, setFolder] = useState<{ name: string; path: string } | null>(null);
   const [loading, setLoading] = useState(false);
-  const [step, setStep] = useState(0);
   const [error, setError] = useState("");
   const [model, setModel] = useState(localModels[0]);
-  const onCompleteRef = useRef(onComplete);
-  onCompleteRef.current = onComplete;
 
-  useEffect(() => {
-    if (!loading || !folder) return;
-    const stepOne = window.setTimeout(() => setStep(1), 650);
-    const stepTwo = window.setTimeout(() => setStep(2), 1300);
-    const complete = window.setTimeout(() => onCompleteRef.current(folder.name), 2000);
-    return () => {
-      window.clearTimeout(stepOne);
-      window.clearTimeout(stepTwo);
-      window.clearTimeout(complete);
-    };
-  }, [loading, folder]);
-
-  const chooseFolder = (name = "shop-backend", path = "~/projects/shop-backend") => {
-    setFolder({ name, path });
+  const chooseFolder = async () => {
     setError("");
+    try {
+      const selectedFolder = await window.devmap.chooseFolder();
+      if (selectedFolder) setFolder(selectedFolder);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not open the folder picker.");
+    }
   };
-  const analyse = () => {
+
+  const analyse = async () => {
     if (!folder) {
       setError("Choose a project folder to continue.");
       return;
     }
     setError("");
-    setStep(0);
     setLoading(true);
-  };
-  const openRecent = (name: string, path: string) => {
-    chooseFolder(name, path);
-    setStep(0);
-    setLoading(true);
+    try {
+      const result = await window.devmap.analyseFolder(folder.path);
+      const analysis = buildAnalysisData(result);
+      if (analysis.moduleIds.length === 0) {
+        setError("No readable Python source files were found in that folder.");
+        return;
+      }
+      onComplete(folder, analysis);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "The folder could not be analysed.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -315,21 +298,14 @@ function ImportScreen({ onComplete }: { onComplete: (projectName: string) => voi
             <p className="lead">
               Map a project, follow its dependencies and learn where to start reading.
             </p>
-            <div
-              className={`folder-drop ${folder ? "has-folder" : ""}`}
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => {
-                event.preventDefault();
-                chooseFolder();
-              }}
-            >
+            <div className={`folder-drop ${folder ? "has-folder" : ""}`}>
               <div>
-                <strong>{folder ? folder.name : "Drop a folder here."}</strong>
+                <strong>{folder ? folder.name : "Choose a project folder."}</strong>
                 <span>{folder ? folder.path : "Your code stays on this computer."}</span>
               </div>
               <button
                 className="button secondary"
-                onClick={() => chooseFolder()}
+                onClick={chooseFolder}
                 disabled={loading}
                 aria-label="Choose project folder"
               >
@@ -356,8 +332,8 @@ function ImportScreen({ onComplete }: { onComplete: (projectName: string) => voi
                   rejected.
                 </p>
               </div>
-              <p>Ignored folders: node_modules, .git, build</p>
-              <p className="language-support-note">Supports Python and JavaScript/TypeScript.</p>
+              <p>Ignored folders: node_modules, .git, dist, build, __pycache__</p>
+              <p className="language-support-note">Supports Python source files.</p>
               <button className="button primary" onClick={analyse} disabled={loading}>
                 {loading ? "Analysing…" : "Analyse project"}
               </button>
@@ -376,13 +352,13 @@ function ImportScreen({ onComplete }: { onComplete: (projectName: string) => voi
                   {[
                     "1. Parse files and imports",
                     "2. Build module map",
-                    "3. Generate summaries (AI)",
+                    "3. Keep existing summaries (AI)",
                   ].map((label, index) => (
                     <li
-                      className={index < step ? "done" : index === step ? "active" : ""}
+                      className={index < 2 ? "done" : "active"}
                       key={label}
                     >
-                      <span>{index < step ? "Done" : index === step ? "Active" : "Waiting"}</span>
+                      <span>{index < 2 ? "Done" : "Active"}</span>
                       {label}
                     </li>
                   ))}
@@ -410,29 +386,17 @@ function ImportScreen({ onComplete }: { onComplete: (projectName: string) => voi
               <p className="kicker">YOUR WORKSPACE</p>
               <h2>Recent projects</h2>
             </div>
-            <span>3 projects</span>
+            <span>{folder ? "1 selected" : "Local only"}</span>
           </div>
           <div className="recent-list">
-            {recentProjects.map((project, index) => (
-              <button
-                onClick={() => openRecent(project.name, project.path)}
-                disabled={loading}
-                data-ai-context={`${project.name}, ${project.status}`}
-                aria-label={`Open ${project.name}`}
-                key={project.name}
-              >
-                <span className="row-number">0{index + 1}</span>
-                <span>
-                  <strong>{project.name}</strong>
-                  <small>{project.path}</small>
-                  <small>{project.status}</small>
-                </span>
-                <b aria-hidden="true">→</b>
-              </button>
-            ))}
+            {folder ? (
+              <p className="empty-state">{folder.name} is ready to analyse.</p>
+            ) : (
+              <p className="empty-state">Choose a folder to start a local analysis.</p>
+            )}
           </div>
           <p className="privacy-note">
-            Sample projects use hard-coded analysis data for this visual prototype.
+            Project files stay on this computer and are read only.
           </p>
         </aside>
       </main>
@@ -449,13 +413,14 @@ function FileTree({
   selected: ModuleId;
   onSelect: (id: ModuleId) => void;
 }) {
+  const { moduleData, moduleIds } = useAnalysis();
   const normalized = query.trim().toLowerCase();
   let anyMatch = false;
   return (
     <aside className="file-tree" aria-label="Project file tree">
       <div className="panel-title">
         <h2>Files</h2>
-        <span>40 total</span>
+        <span>{moduleIds.reduce((total, id) => total + moduleData[id].files, 0)} total</span>
       </div>
       <div className="tree-groups">
         {moduleIds.map((id) => {
@@ -508,16 +473,27 @@ function DependencyGraph({
   selected,
   view,
   matchingModules,
-  changedModules,
   onSelect,
 }: {
   selected: ModuleId;
   view: MapView;
   matchingModules: Set<ModuleId>;
-  changedModules: Set<ModuleId>;
   onSelect: (id: ModuleId) => void;
 }) {
+  const { moduleData, moduleIds, graphEdges, entryModules } = useAnalysis();
   const [hovered, setHovered] = useState<ModuleId | null>(null);
+  const columns = Math.max(1, Math.min(4, Math.ceil(Math.sqrt(moduleIds.length))));
+  const rows = Math.max(1, Math.ceil(moduleIds.length / columns));
+  const graphHeight = Math.max(500, rows * 130 + 50);
+  const graphNodes = Object.fromEntries(
+    moduleIds.map((id, index) => {
+      const column = index % columns;
+      const row = Math.floor(index / columns);
+      const x = columns === 1 ? 237 : 20 + (column * 434) / (columns - 1);
+      const y = 24 + row * 130;
+      return [id, { x, y }];
+    }),
+  ) as Record<ModuleId, { x: number; y: number }>;
   const edgeClass = (from: ModuleId, to: ModuleId) => {
     if (view !== "Dependencies")
       return matchingModules.has(from) && matchingModules.has(to) ? "normal" : "faded";
@@ -529,19 +505,20 @@ function DependencyGraph({
     Modules: "All analysed modules and their direct imports.",
     Dependencies:
       "Solid arrows are what the selected module imports. Dashed arrows are modules that use it.",
-    "Entry points": "The application entry point is emphasised; supporting modules are faded.",
+      "Entry points": "Likely entry point modules are emphasised; supporting modules are faded.",
   };
 
   return (
     <section className="graph-section" aria-label="Dependency graph">
       <div className="summary-strip">
-        <EvidenceTag type="static" /> 5 modules <span>·</span> 40 files <span>·</span> 7 imports{" "}
-        <span>·</span> 1 entry point
+        <EvidenceTag type="static" /> {moduleIds.length} modules <span>·</span>{" "}
+        {moduleIds.reduce((total, id) => total + moduleData[id].files, 0)} files <span>·</span>{" "}
+        {graphEdges.length} imports <span>·</span> {entryModules.size} entry modules
       </div>
       <div className="graph-scroll">
         <svg
           className="dependency-graph"
-          viewBox="0 0 600 500"
+          viewBox={`0 0 600 ${graphHeight}`}
           role="group"
           aria-label="Module dependency diagram"
         >
@@ -558,32 +535,33 @@ function DependencyGraph({
             </marker>
           </defs>
           <g className="graph-edges">
-            {graphEdges.map((edge) => (
-              <g
-                className={`edge ${edgeClass(edge.from, edge.to)}`}
-                key={`${edge.from}-${edge.to}`}
-              >
-                <path d={edge.path} markerEnd="url(#arrow-normal)" />
-                <rect
-                  x={edge.labelX - edge.label.length * 3.2 - 5}
-                  y={edge.labelY - 9}
-                  width={edge.label.length * 6.4 + 10}
-                  height="16"
-                />
-                <text x={edge.labelX} y={edge.labelY + 2}>
-                  {edge.label}
-                </text>
-              </g>
-            ))}
+            {graphEdges.map((edge) => {
+              const from = graphNodes[edge.from];
+              const to = graphNodes[edge.to];
+              if (!from || !to) return null;
+              const labelX = (from.x + to.x) / 2 + 63;
+              const labelY = (from.y + to.y) / 2 + 32;
+              return (
+                <g className={`edge ${edgeClass(edge.from, edge.to)}`} key={`${edge.from}-${edge.to}`}>
+                  <path
+                    d={`M ${from.x + 63} ${from.y + 64} L ${to.x + 63} ${to.y}`}
+                    markerEnd="url(#arrow-normal)"
+                  />
+                  <rect x={labelX - 23} y={labelY - 9} width="46" height="16" />
+                  <text x={labelX} y={labelY + 2}>imports</text>
+                </g>
+              );
+            })}
           </g>
           <g className="graph-nodes">
             {moduleIds.map((id) => {
               const node = graphNodes[id];
-              const faded = !matchingModules.has(id) || (view === "Entry points" && id !== "api");
-              const isChanged = changedModules.has(id);
+              const faded =
+                !matchingModules.has(id) || (view === "Entry points" && !entryModules.has(id));
+              const isEntry = entryModules.has(id);
               return (
                 <g
-                  className={`graph-node ${selected === id ? "selected" : ""} ${faded ? "faded" : ""} ${isChanged ? "changed" : ""}`}
+                  className={`graph-node ${selected === id ? "selected" : ""} ${faded ? "faded" : ""}`}
                   role="button"
                   tabIndex={0}
                   aria-label={`Select ${id} module, ${moduleData[id].files} files`}
@@ -604,7 +582,7 @@ function DependencyGraph({
                   key={id}
                 >
                   <rect x={node.x} y={node.y} width="126" height="64" rx="6" />
-                  {view === "Entry points" && id === "api" && (
+                  {view === "Entry points" && isEntry && (
                     <>
                       <rect
                         className="entry-tag"
@@ -616,21 +594,6 @@ function DependencyGraph({
                       />
                       <text className="entry-text" x={node.x + 63} y={node.y + 2}>
                         ENTRY POINT
-                      </text>
-                    </>
-                  )}
-                  {isChanged && (
-                    <>
-                      <rect
-                        className="changed-tag"
-                        x={node.x + 68}
-                        y={node.y - 12}
-                        width="58"
-                        height="20"
-                        rx="3"
-                      />
-                      <text className="changed-text" x={node.x + 97} y={node.y + 2}>
-                        Changed
                       </text>
                     </>
                   )}
@@ -650,7 +613,7 @@ function DependencyGraph({
             className="node-tooltip"
             style={{
               left: `${(graphNodes[hovered].x / 600) * 100}%`,
-              top: `${((graphNodes[hovered].y + 70) / 500) * 100}%`,
+              top: `${((graphNodes[hovered].y + 70) / graphHeight) * 100}%`,
             }}
             role="tooltip"
           >
@@ -678,7 +641,8 @@ function ModulePanel({
   onAsk: () => void;
   onPreview: (name: string, lineRange: string) => void;
 }) {
-  const parents = usedBy(module.id);
+  const { moduleData, moduleIds } = useAnalysis();
+  const parents = usedBy(moduleData, moduleIds, module.id);
   const isOrders = module.id === "orders";
   return (
     <aside className="module-panel">
@@ -728,7 +692,10 @@ function ModulePanel({
               <button
                 className="file-link"
                 onClick={() =>
-                  onPreview(module.entryFile, `${module.entryFile}, lines 1-42`)
+                onPreview(
+                  module.entryFile,
+                  `${module.entryFile}, lines 1-${module.keyFiles.find((file) => file.name === module.entryFile)?.lines ?? 100}`,
+                )
                 }
               >
                 {module.entryFile}
@@ -753,17 +720,19 @@ function MapScreen({
   onSelect,
   onGuide,
   onAsk,
+  onRerun,
 }: {
   projectName: string;
   selected: ModuleId;
   onSelect: (id: ModuleId) => void;
   onGuide: () => void;
   onAsk: () => void;
+  onRerun: () => Promise<void>;
 }) {
+  const { moduleData, moduleIds } = useAnalysis();
   const [view, setView] = useState<MapView>("Modules");
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
-  const [changedModules, setChangedModules] = useState<Set<ModuleId>>(new Set());
   const [sourcePreview, setSourcePreview] = useState<{ name: string; lineRange: string } | null>(
     null,
   );
@@ -777,15 +746,16 @@ function MapScreen({
           moduleData[id].keyFiles.some((file) => file.name.toLowerCase().includes(normalized)),
       ),
     );
-  }, [query]);
+  }, [query, moduleData, moduleIds]);
 
-  const rerun = () => {
-    setNotice("2 files changed, 1 added, 1 removed. Unchanged modules kept their positions.");
-    setChangedModules(new Set(["orders", "auth"] as ModuleId[]));
-  };
-  const dismissMarkings = () => {
-    setChangedModules(new Set());
+  const rerun = async () => {
     setNotice("");
+    try {
+      await onRerun();
+      setNotice("Analysis refreshed from the selected folder.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "The analysis could not be refreshed.");
+    }
   };
   return (
     <>
@@ -810,7 +780,7 @@ function MapScreen({
               placeholder="Search modules or files"
             />
           </label>
-          <span>{matchingModules.size} of 5 modules match</span>
+          <span>{matchingModules.size} of {moduleIds.length} modules match</span>
         </div>
         <div className="view-toggles" aria-label="Graph view">
           {(["Modules", "Dependencies", "Entry points"] as MapView[]).map((item) => (
@@ -836,11 +806,6 @@ function MapScreen({
         {notice && (
           <p className="toolbar-notice" role="status">
             {notice}
-            {changedModules.size > 0 && (
-              <button className="dismiss-markings" onClick={dismissMarkings}>
-                Dismiss markings
-              </button>
-            )}
           </p>
         )}
       </div>
@@ -850,7 +815,6 @@ function MapScreen({
           selected={selected}
           view={view}
           matchingModules={matchingModules}
-          changedModules={changedModules}
           onSelect={onSelect}
         />
         <ModulePanel
@@ -955,8 +919,9 @@ function GuideMain({
   onHighlight: (file: string) => void;
   onPreview: (name: string, lineRange: string) => void;
 }) {
+  const { moduleData, moduleIds } = useAnalysis();
   const [question, setQuestion] = useState("");
-  const parents = usedBy(module.id);
+  const parents = usedBy(moduleData, moduleIds, module.id);
   const isOrders = module.id === "orders";
   if (tab === "Dependencies") {
     return (
@@ -1098,13 +1063,14 @@ function GuideScreen({
   onSelect: (id: ModuleId) => void;
   onAsk: (question?: string) => void;
 }) {
+  const { moduleData, moduleIds } = useAnalysis();
   const [tab, setTab] = useState<GuideTab>("Overview");
   const [highlighted, setHighlighted] = useState("");
   const [sourcePreview, setSourcePreview] = useState<{ name: string; lineRange: string } | null>(
     null,
   );
   const module = moduleData[selected];
-  const parents = usedBy(selected);
+  const parents = usedBy(moduleData, moduleIds, selected);
   useEffect(() => setHighlighted(""), [selected]);
   const handlePreview = (name: string, lineRange: string) => setSourcePreview({ name, lineRange });
   return (
@@ -1248,12 +1214,17 @@ function EvaluationScreen() {
   );
 }
 
-function buildAnswer(question: string, context: AIContext): string {
+function buildAnswer(
+  question: string,
+  context: AIContext,
+  moduleData: Record<ModuleId, ModuleData>,
+  moduleIds: ModuleId[],
+): string {
   const module = context.module ? moduleData[context.module] : undefined;
   if (!module)
-    return "The analysed project contains five modules. Select a module to get an answer grounded in its saved project data.";
+    return `The analysed project contains ${moduleIds.length} modules. Select a module to get an answer grounded in its saved project data.`;
   if (question.toLowerCase().includes("break")) {
-    const parents = usedBy(module.id);
+    const parents = usedBy(moduleData, moduleIds, module.id);
     return `Changes to ${module.id} could affect ${parents.join(", ") || "no importing project modules"}. Check its public exports and the listed callers before editing.`;
   }
   if (question.toLowerCase().includes("start"))
@@ -1263,12 +1234,13 @@ function buildAnswer(question: string, context: AIContext): string {
 }
 
 function AIPanel({ context, onClose }: { context: AIContext; onClose: () => void }) {
+  const { moduleData, moduleIds } = useAnalysis();
   const initialQuestion = context.text
     ? `Explain this: “${context.text.slice(0, 100)}”`
     : `Explain the ${context.module ?? "project"} context.`;
   const [messages, setMessages] = useState<Message[]>([
     { role: "user", text: initialQuestion },
-    { role: "assistant", text: buildAnswer(initialQuestion, context) },
+    { role: "assistant", text: buildAnswer(initialQuestion, context, moduleData, moduleIds) },
   ]);
   const [input, setInput] = useState("");
   const [model, setModel] = useState(localModels[0]);
@@ -1285,13 +1257,12 @@ function AIPanel({ context, onClose }: { context: AIContext; onClose: () => void
     setMessages((current) => [
       ...current,
       { role: "user", text: trimmed },
-      { role: "assistant", text: buildAnswer(trimmed, context) },
+      { role: "assistant", text: buildAnswer(trimmed, context, moduleData, moduleIds) },
     ]);
     setInput("");
   };
-  const sources = context.module
-    ? moduleData[context.module].keyFiles.slice(0, 2)
-    : moduleData.api.keyFiles.slice(0, 2);
+  const sources = (context.module ? moduleData[context.module] : moduleData[moduleIds[0]])
+    ?.keyFiles.slice(0, 2) ?? [];
   return (
     <aside className="ai-panel" aria-label="Ask AI panel">
       <header>
@@ -1392,8 +1363,10 @@ function AIPanel({ context, onClose }: { context: AIContext; onClose: () => void
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("import");
-  const [selected, setSelected] = useState<ModuleId>("orders");
+  const [selected, setSelected] = useState<ModuleId>("");
   const [projectName, setProjectName] = useState("");
+  const [folderPath, setFolderPath] = useState("");
+  const [analysis, setAnalysis] = useState<AnalysisState>(emptyAnalysis);
   const [aiContext, setAIContext] = useState<AIContext | null>(null);
   const [selectionPrompt, setSelectionPrompt] = useState<{
     x: number;
@@ -1406,10 +1379,24 @@ export default function App() {
     context: AIContext;
   } | null>(null);
   const navigate = useCallback((next: Screen) => setScreen(next), []);
-  const completeImport = useCallback((name: string) => {
-    setProjectName(name);
-    setScreen("map");
-  }, []);
+  const completeImport = useCallback(
+    (folder: { name: string; path: string }, result: AnalysisState) => {
+      setProjectName(folder.name);
+      setFolderPath(folder.path);
+      setAnalysis(result);
+      setSelected(result.moduleIds[0]);
+      setScreen("map");
+    },
+    [],
+  );
+  const rerunAnalysis = useCallback(async () => {
+    const result = await window.devmap.analyseFolder(folderPath);
+    const nextAnalysis = buildAnalysisData(result);
+    setAnalysis(nextAnalysis);
+    setSelected((current) =>
+      nextAnalysis.moduleData[current] ? current : nextAnalysis.moduleIds[0],
+    );
+  }, [folderPath]);
   const openAI = useCallback(
     (context: Partial<AIContext> = {}) => {
       setAIContext({ screen, module: selected, ...context });
@@ -1452,11 +1439,12 @@ export default function App() {
   };
 
   return (
-    <div
-      className="app-shell"
-      onContextMenu={handleContextMenu}
-      onClick={() => setContextMenu(null)}
-    >
+    <AnalysisContext.Provider value={analysis}>
+      <div
+        className="app-shell"
+        onContextMenu={handleContextMenu}
+        onClick={() => setContextMenu(null)}
+      >
       <div className="app-frame">
         <TopBar
           screen={screen}
@@ -1472,6 +1460,7 @@ export default function App() {
             onSelect={setSelected}
             onGuide={() => setScreen("guide")}
             onAsk={() => openAI({ module: selected })}
+            onRerun={rerunAnalysis}
           />
         )}
         {screen === "guide" && (
@@ -1516,6 +1505,7 @@ export default function App() {
           onClose={() => setAIContext(null)}
         />
       )}
-    </div>
+      </div>
+    </AnalysisContext.Provider>
   );
 }

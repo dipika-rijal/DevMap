@@ -1512,13 +1512,11 @@
     background: #fafafa;
     font-family: monospace;
     font-size: 12px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .source-placeholder {
-    color: #aaa;
-    font-style: italic;
+    display: block;
+    overflow: auto;
+    line-height: 1.5;
+    text-align: left;
+    white-space: pre;
   }
   .source-readonly-note {
     color: #888;
