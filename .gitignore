@@ -18,3 +18,7 @@ vite.config.*.timestamp-*
 logs/
 .tmp-*
 repomix-output.md
+repomix-output.xml
+__pycache__/
+.venv/
+.pytest_cache/
