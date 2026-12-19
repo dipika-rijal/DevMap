@@ -25,7 +25,7 @@ def generate_response(
     system: str = "",
     model: str | None = None,
     base_url: str | None = None,
-    timeout: float = 30.0,
+    timeout: float = 180.0,
 ) -> dict:
     """Send a prompt to local Ollama and return a structured result with error handling."""
     selected_model = (model or DEFAULT_MODEL).strip() or DEFAULT_MODEL
@@ -35,6 +35,7 @@ def generate_response(
         "prompt": prompt,
         "system": system,
         "stream": False,
+        "think": False,
     }
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
