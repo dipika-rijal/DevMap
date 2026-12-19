@@ -384,7 +384,11 @@ export default function App() {
         [moduleId]: { status: "generating" },
       }));
 
-      const question = `Summarize the '${moduleId}' module concisely: its purpose, key files/symbols, and how it connects to other modules.`;
+      const fileList = mod.files.map((f) => f.path).join(", ");
+      const question =
+        `Summarize the '${moduleId}' module (files: ${fileList}) in two short parts:\n` +
+        `1. Per file: a brief line per file explaining what happens in it.\n` +
+        `2. Flow: 2-3 sentences explaining the overall execution/data flow between these files and connected modules.`;
       const focusFile = mod.entryFiles[0] ?? mod.files[0]?.path;
       const canUseBackendChat =
         typeof window.devmap?.askChat === "function" &&
@@ -568,8 +572,9 @@ export default function App() {
             <OverviewPage
               projectName={project.name}
               analysis={analysis}
+              summaries={moduleSummaries}
               onOpenModule={openModuleDetails}
-              onAskQuestion={(q) => askQuestion(q, true)}
+              onOpenSummaries={() => setScreen("summaries")}
             />
           )}
           {screen === "explorer" && (
@@ -592,6 +597,7 @@ export default function App() {
               selectedModule={selectedModule}
               onSelectModule={setSelectedModule}
               onOpenModuleDetails={openModuleDetails}
+              onAskQuestion={(q) => askQuestion(q, true)}
             />
           )}
           {screen === "modules" && (
