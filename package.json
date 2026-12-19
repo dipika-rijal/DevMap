@@ -1,6 +1,6 @@
 {
   "name": "devmap-codebase-explorer",
-  "version": "1.0.0",
+  "version": "1.0.3",
   "description": "DevMap Codebase Explorer – understand a new codebase in minutes",
   "private": true,
   "type": "module",
@@ -9,10 +9,13 @@
     "dev": "vite",
     "build": "vite build",
     "electron:dev": "concurrently -k \"cross-env NODE_ENV=development vite\" \"wait-on http://localhost:8443 && cross-env NODE_ENV=development electron .\"",
-    "electron:build": "vite build && electron-builder build --win --publish never"
+    "electron:build": "node scripts/bump-version.mjs && vite build && electron-builder build --win --publish never"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["electron", "electron-builder"]
+    "onlyBuiltDependencies": [
+      "electron",
+      "electron-builder"
+    ]
   },
   "build": {
     "appId": "com.devmap.codebase-explorer",
@@ -20,13 +23,21 @@
     "directories": {
       "output": "dist-electron"
     },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "http://localhost:8080/updates"
+      }
+    ],
     "files": [
       "dist/**/*",
       "electron/**/*.cjs",
       "package.json"
     ],
     "win": {
-      "target": ["nsis"],
+      "target": [
+        "nsis"
+      ],
       "icon": "electron/icon.png"
     },
     "nsis": {
@@ -35,6 +46,10 @@
     }
   },
   "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^5.3.1",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "electron-updater": "^6.8.11",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
