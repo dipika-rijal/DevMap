@@ -37,19 +37,48 @@ def build_explanation_prompt(
 
 
 def build_grounded_fallback(question: str, context: dict) -> str:
-    """Generate a deterministic graph-grounded explanation when Ollama is unavailable."""
+    """Generate a plain-English graph-grounded explanation when Ollama is unavailable."""
     nodes = context.get("matched_nodes", [])
     facts = context.get("facts", [])
 
     if not nodes and not facts:
         return f"No matching symbols or relationships were found in the graph for: {question}"
 
-    lines = ["Based on the analysed architecture graph:"]
-    for node in nodes[:5]:
-        lines.append(
-            f"- `{node['qualified_name']}` ({node['type']}) is defined in `{node['file']}` "
-            f"(lines {node['start_line']}-{node['end_line']})."
-        )
-    for fact in facts[:8]:
-        lines.append(f"- `{fact['source']}` {fact['type']} `{fact['target']}`.")
+    by_file: dict[str, list[str]] = {}
+    for node in nodes:
+        file_path = node["file"]
+        by_file.setdefault(file_path, [])
+        if node["type"] != "module":
+            by_file[file_path].append(f"{node['name']} ({node['type']})")
+
+    imports_by_file: dict[str, list[str]] = {}
+    calls_list: list[str] = []
+    for fact in facts:
+        if fact["type"] == "imports":
+            imports_by_file.setdefault(fact["source"], []).append(fact["target"])
+        elif fact["type"] == "calls":
+            calls_list.append(f"`{fact['source']}` calls `{fact['target']}`")
+
+    lines: list[str] = ["1. Per file:"]
+    for file_path, symbols in list(by_file.items())[:8]:
+        parts: list[str] = []
+        if symbols:
+            parts.append(f"defines {', '.join(symbols[:6])}")
+        else:
+            parts.append("package/module entry file")
+        imps = imports_by_file.get(file_path, [])
+        if imps:
+            parts.append(f"and uses {', '.join(imps[:5])}")
+        lines.append(f"- `{file_path}`: {' '.join(parts)}.")
+
+    lines.append("")
+    lines.append("2. Flow:")
+    if calls_list:
+        lines.append(f"Execution flows through these connections: {'; '.join(calls_list[:5])}.")
+    elif imports_by_file:
+        flow_parts = [f"`{src}` depends on {', '.join(f'`{t}`' for t in tgts[:3])}" for src, tgts in list(imports_by_file.items())[:4]]
+        lines.append(f"The files coordinate by importing: {'; '.join(flow_parts)}.")
+    else:
+        lines.append("These files are self-contained with no outgoing module dependencies detected.")
+
     return "\n".join(lines)

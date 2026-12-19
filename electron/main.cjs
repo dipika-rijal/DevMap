@@ -176,6 +176,26 @@ function createWindow() {
     win.loadFile(path.join(__dirname, "../dist/index.html"));
   }
 
+  win.webContents.on("did-finish-load", () => {
+    win.webContents.setZoomFactor(1);
+  });
+
+  win.webContents.on("before-input-event", (event, input) => {
+    if (!(input.control || input.meta) || input.type !== "keyDown") return;
+    if (input.key === "=" || input.key === "+") {
+      event.preventDefault();
+      const next = Math.min(2.0, win.webContents.getZoomFactor() + 0.1);
+      win.webContents.setZoomFactor(next);
+    } else if (input.key === "-") {
+      event.preventDefault();
+      const next = Math.max(0.5, win.webContents.getZoomFactor() - 0.1);
+      win.webContents.setZoomFactor(next);
+    } else if (input.key === "0") {
+      event.preventDefault();
+      win.webContents.setZoomFactor(1);
+    }
+  });
+
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: "deny" };
