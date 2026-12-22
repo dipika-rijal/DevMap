@@ -1,15 +1,25 @@
 const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const { execFile, spawn } = require("child_process");
 const fs = require("fs");
 const http = require("http");
+const net = require("net");
 const path = require("path");
 const { autoUpdater } = require("electron-updater");
 
 const isDev = process.env.NODE_ENV === "development";
+const BACKEND_HOST = "127.0.0.1";
+const BACKEND_PORT = 8000;
+const BACKEND_URL = `http://${BACKEND_HOST}:${BACKEND_PORT}`;
+const HEALTH_TIMEOUT_MS = 15000;
+const HEALTH_POLL_MS = 250;
+
 const DEFAULT_LOCAL_UPDATE_DIR = app.isPackaged
   ? "c:\\Users\\L O Q\\Desktop\\DevMap Codebase Explorer\\dist-electron"
   : path.join(__dirname, "../dist-electron");
 
 let mainWindow;
+let backendProcess = null;
+let backendError = null;
 let lastUpdaterStatus = { state: "idle" };
 let localServer = null;
 let localServerDir = null;
@@ -204,16 +214,177 @@ function createWindow() {
   return win;
 }
 
+function getPythonCommand() {
+  const projectRoot = path.join(__dirname, "..");
+  const venvPython =
+    process.platform === "win32"
+      ? path.join(projectRoot, ".venv", "Scripts", "python.exe")
+      : path.join(projectRoot, ".venv", "bin", "python");
+  if (fs.existsSync(venvPython)) {
+    return venvPython;
+  }
+  return "python";
+}
+
+function isPortInUse(port, host) {
+  return new Promise((resolve) => {
+    const tester = net.createServer();
+    tester.once("error", (err) => {
+      resolve(err.code === "EADDRINUSE");
+    });
+    tester.once("listening", () => {
+      tester.close(() => resolve(false));
+    });
+    tester.listen(port, host);
+  });
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForBackendHealth(proc, getExitInfo) {
+  const deadline = Date.now() + HEALTH_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const exitInfo = getExitInfo();
+    if (exitInfo) {
+      const detail = exitInfo.stderr ? `\n\n${exitInfo.stderr}` : "";
+      throw new Error(
+        `The Python backend exited unexpectedly (code ${exitInfo.code ?? "unknown"}).${detail}`,
+      );
+    }
+
+    try {
+      const response = await fetch(`${BACKEND_URL}/health`);
+      if (response.ok) {
+        const data = await response.json();
+        if (data && data.status === "ok") {
+          return;
+        }
+      }
+    } catch {
+      // Backend is still starting up
+    }
+
+    await delay(HEALTH_POLL_MS);
+  }
+
+  throw new Error(
+    `The Python backend did not become ready on ${BACKEND_URL}/health within ${HEALTH_TIMEOUT_MS / 1000} seconds.`,
+  );
+}
+
+async function startBackend() {
+  backendError = null;
+
+  const portBusy = await isPortInUse(BACKEND_PORT, BACKEND_HOST);
+  if (portBusy) {
+    throw new Error(
+      `Port ${BACKEND_PORT} is already in use by another process. Close the other process and restart DevMap.`,
+    );
+  }
+
+  const projectRoot = path.join(__dirname, "..");
+  let command;
+  let args;
+  let cwd;
+
+  if (app.isPackaged) {
+    const backendDir = path.join(process.resourcesPath, "backend");
+    command = path.join(backendDir, "devmap-backend.exe");
+    args = [];
+    cwd = backendDir;
+    if (!fs.existsSync(command)) {
+      throw new Error(`Packaged backend executable not found at ${command}.`);
+    }
+  } else {
+    command = getPythonCommand();
+    args = [
+      "-m",
+      "uvicorn",
+      "backend.app:app",
+      "--host",
+      BACKEND_HOST,
+      "--port",
+      String(BACKEND_PORT),
+    ];
+    cwd = projectRoot;
+  }
+
+  let exitInfo = null;
+  const stderrLines = [];
+
+  const proc = spawn(command, args, {
+    cwd,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  backendProcess = proc;
+
+  proc.stderr.on("data", (chunk) => {
+    const text = chunk.toString();
+    for (const line of text.split(/\r?\n/)) {
+      if (line.trim()) {
+        stderrLines.push(line);
+        if (stderrLines.length > 15) stderrLines.shift();
+      }
+    }
+  });
+
+  proc.on("error", (err) => {
+    exitInfo = {
+      code: null,
+      stderr: `Failed to launch "${command}": ${err.message}`,
+    };
+  });
+
+  proc.on("exit", (code) => {
+    if (!exitInfo) {
+      exitInfo = {
+        code,
+        stderr: stderrLines.join("\n"),
+      };
+    }
+    if (backendProcess === proc) {
+      backendProcess = null;
+    }
+  });
+
+  try {
+    await waitForBackendHealth(proc, () => exitInfo);
+  } catch (err) {
+    stopBackend();
+    throw err;
+  }
+}
+
+function stopBackend() {
+  const proc = backendProcess;
+  if (!proc) return;
+  backendProcess = null;
+
+  if (process.platform === "win32" && proc.pid) {
+    // Kill the process tree so uvicorn child processes do not stay alive
+    execFile("taskkill", ["/pid", String(proc.pid), "/T", "/F"], () => {});
+  } else {
+    proc.kill();
+  }
+}
+
 async function callAnalyser(endpoint, body, method = "POST") {
+  if (backendError) {
+    throw new Error(backendError);
+  }
+
   let response;
   try {
-    response = await fetch(`http://127.0.0.1:8000/${endpoint}`, {
+    response = await fetch(`${BACKEND_URL}/${endpoint}`, {
       method,
       headers: method === "POST" ? { "Content-Type": "application/json" } : undefined,
       body: method === "POST" ? JSON.stringify(body) : undefined,
     });
   } catch {
-    throw new Error("The local analyser is not running. Start it with: python -m uvicorn backend.app:app --reload");
+    throw new Error("The local analyser backend is not running.");
   }
 
   const result = await response.json();
@@ -266,7 +437,14 @@ ipcMain.handle("updater:install", () => {
   autoUpdater.quitAndInstall(true, true);
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  try {
+    await startBackend();
+  } catch (err) {
+    backendError = err instanceof Error ? err.message : String(err);
+    dialog.showErrorBox("DevMap Backend Failed to Start", backendError);
+  }
+
   mainWindow = createWindow();
   if (app.isPackaged) {
     watchLocalBuilds(DEFAULT_LOCAL_UPDATE_DIR);
@@ -276,7 +454,12 @@ app.whenReady().then(() => {
   }
 });
 
+app.on("before-quit", () => {
+  stopBackend();
+});
+
 app.on("window-all-closed", () => {
+  stopBackend();
   if (watchedYmlPath) {
     fs.unwatchFile(watchedYmlPath);
   }
