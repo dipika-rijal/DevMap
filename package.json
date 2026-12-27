@@ -1,6 +1,6 @@
 {
   "name": "devmap-codebase-explorer",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "DevMap Codebase Explorer – understand a new codebase in minutes",
   "private": true,
   "type": "module",
@@ -9,7 +9,8 @@
     "dev": "vite",
     "build": "vite build",
     "electron:dev": "concurrently -k \"cross-env NODE_ENV=development vite\" \"wait-on http://localhost:8443 && cross-env NODE_ENV=development electron .\"",
-    "electron:build": "node scripts/bump-version.mjs && vite build && electron-builder build --win --publish never"
+    "backend:build": "node scripts/build-backend.mjs",
+    "electron:build": "node scripts/bump-version.mjs && node scripts/build-backend.mjs && vite build && electron-builder build --win --publish never"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -33,6 +34,12 @@
       "dist/**/*",
       "electron/**/*.cjs",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist-backend/devmap-backend",
+        "to": "backend"
+      }
     ],
     "win": {
       "target": [

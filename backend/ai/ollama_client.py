@@ -26,6 +26,8 @@ def generate_response(
     model: str | None = None,
     base_url: str | None = None,
     timeout: float = 180.0,
+    temperature: float | None = None,
+    seed: int | None = None,
 ) -> dict:
     """Send a prompt to local Ollama and return a structured result with error handling."""
     selected_model = (model or DEFAULT_MODEL).strip() or DEFAULT_MODEL
@@ -37,6 +39,13 @@ def generate_response(
         "stream": False,
         "think": False,
     }
+    options = {}
+    if temperature is not None:
+        options["temperature"] = temperature
+    if seed is not None:
+        options["seed"] = seed
+    if options:
+        payload["options"] = options
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url,
