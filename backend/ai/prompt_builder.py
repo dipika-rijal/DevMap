@@ -36,6 +36,21 @@ def build_explanation_prompt(
     return system_prompt, user_prompt
 
 
+def build_ungrounded_prompt(
+    question: str,
+    project_name: str = "project",
+) -> tuple[str, str]:
+    """Build a prompt without any graph context for grounding comparison."""
+    system_prompt = (
+        "You are DevMap, a codebase architecture assistant. "
+        "Answer the question about the project below. "
+        "When describing relationships, state them clearly as '<Source> <type> <Target>' "
+        "(for example: 'orders/service.py::create_order calls users/store.py::get')."
+    )
+    user_prompt = f"Project: {project_name}\n\nQuestion: {question}"
+    return system_prompt, user_prompt
+
+
 def build_grounded_fallback(question: str, context: dict) -> str:
     """Generate a plain-English graph-grounded explanation when Ollama is unavailable."""
     nodes = context.get("matched_nodes", [])

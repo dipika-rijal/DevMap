@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from .ai import (
     build_explanation_prompt,
     build_grounded_fallback,
+    build_ungrounded_prompt,
     extract_claims,
     generate_response,
     retrieve_graph_context,
@@ -64,6 +65,10 @@ class ChatRequest(BaseModel):
     project_id: str | None = None
     focus_file: str | None = None
     model: str | None = None
+    use_graph_context: bool = True
+    allow_fallback: bool = True
+    temperature: float | None = None
+    seed: int | None = None
 
 
 @app.post("/analyse")
@@ -151,33 +156,48 @@ def chat(request: ChatRequest):
     if graph is None:
         raise HTTPException(status_code=409, detail="Analyse a project before asking questions.")
 
-    context = retrieve_graph_context(
-        graph,
-        request.question,
-        focus_file=request.focus_file,
-    )
-    system_prompt, user_prompt = build_explanation_prompt(
-        request.question,
-        context,
-        project_name=project_name,
-    )
+    if request.use_graph_context:
+        context = retrieve_graph_context(
+            graph,
+            request.question,
+            focus_file=request.focus_file,
+        )
+        system_prompt, user_prompt = build_explanation_prompt(
+            request.question,
+            context,
+            project_name=project_name,
+        )
+    else:
+        context = {"matched_nodes": [], "facts": []}
+        system_prompt, user_prompt = build_ungrounded_prompt(
+            request.question,
+            project_name=project_name,
+        )
+
     llm_result = generate_response(
         user_prompt,
         system=system_prompt,
         model=request.model,
+        temperature=request.temperature,
+        seed=request.seed,
     )
 
-    fallback_used = not llm_result["ok"] or not llm_result["response"]
-    answer = (
-        llm_result["response"]
-        if not fallback_used
-        else build_grounded_fallback(request.question, context)
-    )
+    ai_ok = bool(llm_result["ok"] and llm_result["response"])
+    if ai_ok:
+        fallback_used = False
+        answer = llm_result["response"]
+    elif request.allow_fallback and request.use_graph_context:
+        fallback_used = True
+        answer = build_grounded_fallback(request.question, context)
+    else:
+        fallback_used = False
+        answer = ""
 
-    claims = extract_claims(answer)
+    claims = extract_claims(answer) if answer else []
     validation = validate_claims(graph, claims)
 
     return {
+        "ok": ai_ok,
         "answer": answer,
         "model": llm_result["model"],
         "fallback_used": fallback_used,
