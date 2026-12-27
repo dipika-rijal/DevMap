@@ -359,6 +359,22 @@ export function HealthPage({ analysis }: { analysis: AnalysisState }) {
 }
 
 /* 10. Summaries */
+function SummaryText({ text }: { text: string }) {
+  return (
+    <div style={{ marginTop: 12, fontSize: 13.5, lineHeight: 1.55 }}>
+      {text.split("\n").map((line, index) => {
+        const trimmed = line.trim();
+        const heading = trimmed.replace(/^#+\s*|\*\*/g, "").replace(/:$/, "");
+        if (!trimmed) return null;
+        if (/^(Files|Connections|Module overview|Flow|Per file)$/i.test(heading)) {
+          return <div key={index} style={{ fontWeight: 700, margin: "10px 0 4px" }}>{heading}</div>;
+        }
+        return <div key={index} style={{ marginBottom: 4, overflowWrap: "anywhere" }}>{trimmed.replace(/^[-*]\s+/, "• ")}</div>;
+      })}
+    </div>
+  );
+}
+
 export function SummariesPage({
   analysis,
   model,
@@ -481,11 +497,7 @@ export function SummariesPage({
                         </span>
                       )}
                     </div>
-                    {entry?.text && (
-                      <p style={{ margin: "8px 0 0", fontSize: 13.5, lineHeight: 1.5, whiteSpace: "pre-wrap" }}>
-                        {entry.text}
-                      </p>
-                    )}
+                    {entry?.text && <SummaryText text={entry.text} />}
                     {entry?.error && (
                       <p style={{ margin: "6px 0 0", fontSize: 12.5, color: "var(--bad)" }}>
                         {entry.error}
@@ -691,12 +703,14 @@ export function ProjectsPage({
   onReanalyse,
   onRemove,
   onOpenNewFolder,
+  onBackToStart,
 }: {
   currentPath: string | null;
   recentProjects: RecentProject[];
   onReanalyse: (path: string, name: string) => void;
   onRemove: (path: string) => void;
   onOpenNewFolder: () => void;
+  onBackToStart: () => void;
 }) {
   return (
     <div className="page-container" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -707,9 +721,14 @@ export function ProjectsPage({
             Recent projects saved locally in this browser profile.
           </p>
         </div>
-        <button className="btn btn-primary" onClick={onOpenNewFolder}>
-          Open another folder
-        </button>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button className="btn btn-ghost" onClick={onBackToStart}>
+            Back to start
+          </button>
+          <button className="btn btn-primary" onClick={onOpenNewFolder}>
+            Open another folder
+          </button>
+        </div>
       </div>
 
       {recentProjects.length === 0 ? (

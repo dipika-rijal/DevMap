@@ -28,9 +28,17 @@ export function HomePage({
     if (!file) return;
     const droppedPath = window.devmap?.pathForFile ? window.devmap.pathForFile(file) : "";
     if (droppedPath) {
-      const parts = droppedPath.replace(/\\/g, "/").split("/");
-      const name = parts[parts.length - 1] || droppedPath;
-      onOpenPath(droppedPath, name);
+      const entry = e.dataTransfer.items?.[0]?.webkitGetAsEntry?.();
+      let projectPath = droppedPath;
+      if (entry?.isFile) {
+        if (!file.name.toLowerCase().endsWith(".py")) return;
+        const separator = Math.max(droppedPath.lastIndexOf("/"), droppedPath.lastIndexOf("\\"));
+        if (separator < 0) return;
+        projectPath = droppedPath.slice(0, separator === 0 || droppedPath[separator - 1] === ":" ? separator + 1 : separator);
+      }
+      const parts = projectPath.replace(/\\/g, "/").split("/");
+      const name = parts[parts.length - 1] || projectPath;
+      onOpenPath(projectPath, name);
     }
   };
 
@@ -86,7 +94,7 @@ export function HomePage({
             onDrop={handleDrop}
           >
             <p style={{ margin: 0, fontSize: 14.5 }}>
-              <strong>Drop a project folder or Python file here</strong> or choose a folder from your computer.
+              <strong>Drop a project folder or Python file here</strong> or choose a folder from your computer. Dropping a file opens its containing folder.
             </p>
             <button className="btn btn-primary" onClick={onChooseFolder}>
               Choose project folder

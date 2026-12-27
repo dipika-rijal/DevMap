@@ -87,6 +87,7 @@ declare global {
         question: string;
         project_id?: string;
         focus_file?: string;
+        summary_files?: string[];
         model?: string;
       }) => Promise<ChatResponse>;
       pathForFile?: (file: File) => string;

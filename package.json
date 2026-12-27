@@ -6,7 +6,9 @@
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "vite",
+    "start": "npm run electron:dev",
+    "dev": "npm run electron:dev",
+    "web:dev": "vite",
     "build": "vite build",
     "electron:dev": "concurrently -k \"cross-env NODE_ENV=development vite\" \"wait-on http://localhost:8443 && cross-env NODE_ENV=development electron .\"",
     "backend:build": "node scripts/build-backend.mjs",

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { answerStructuralQuestion } from "./ai";
 import { buildAnalysisData, LOCAL_MODELS, moduleForPath } from "./analysis";
+import { summarizeModule } from "./moduleSummary";
 import { ChatPanel } from "./components/ChatPanel";
 import { CommandPalette } from "./components/CommandPalette";
 import { RailIcon, SearchIcon } from "./icons";
@@ -400,6 +401,7 @@ export default function App() {
             question,
             project_id: analysis.raw.project?.id,
             focus_file: focusFile,
+            summary_files: mod.files.map((file) => file.path),
             model: settings.model,
           });
           setModuleSummaries((prev) => ({
@@ -418,14 +420,13 @@ export default function App() {
         }
       }
 
-      const fallback = answerStructuralQuestion(`Summarize ${moduleId}`, analysis, moduleId);
       setModuleSummaries((prev) => ({
         ...prev,
         [moduleId]: {
           status: "done",
-          text: fallback.text,
-          tone: fallback.tone ?? "fact",
-          tag: fallback.tag ?? "Measured from the code",
+          text: summarizeModule(analysis, moduleId),
+          tone: "fact",
+          tag: "Measured from the code",
         },
       }));
     },
@@ -518,16 +519,15 @@ export default function App() {
           <button className="btn btn-ghost btn-sm" onClick={chooseFolder}>
             Open project
           </button>
-          <button
+          {screen !== "ask" && <button
             className="btn btn-teal btn-sm"
             onClick={() => {
-              if (screen === "ask") return;
               setAiOpen((prev) => !prev);
             }}
             aria-pressed={showSideAi}
           >
             Ask AI
-          </button>
+          </button>}
         </div>
       </header>
 
@@ -651,6 +651,7 @@ export default function App() {
                 setRecentProjects((prev) => prev.filter((p) => p.path !== path))
               }
               onOpenNewFolder={chooseFolder}
+              onBackToStart={() => setScreen("home")}
             />
           )}
           {screen === "settings" && (
