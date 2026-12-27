@@ -97,3 +97,49 @@ def build_grounded_fallback(question: str, context: dict) -> str:
         lines.append("These files are self-contained with no outgoing module dependencies detected.")
 
     return "\n".join(lines)
+
+
+def build_module_summary(context: dict, files: list[str]) -> str:
+    """Format a concise summary using only the selected files and their links."""
+    nodes = context.get("matched_nodes", [])
+    facts = context.get("facts", [])
+    lines = ["Files"]
+    for path in files:
+        symbols = [n for n in nodes if n["file"] == path and n["type"] in {"function", "class"}]
+        symbols.sort(key=lambda n: n["start_line"])
+        doc = context.get("file_descriptions", {}).get(path)
+        if doc:
+            description = doc
+        elif path.endswith("/__init__.py") and not symbols:
+            description = "Initializes the Python package."
+        elif symbols:
+            names = [n["name"] for n in symbols]
+            readable = ", ".join(names[:6])
+            remaining = f" and {len(names) - 6} more" if len(names) > 6 else ""
+            description = f"Defines {readable}{remaining}."
+        else:
+            description = "No functions or classes are defined."
+        lines.append(f"• {path} — {description}")
+
+    lines.extend(["", "Connections"])
+    calls = [f for f in facts if f["type"] == "calls" and f["file"] != f["target_file"]]
+    if calls:
+        grouped: dict[str, list[str]] = {}
+        for fact in calls:
+            target = f"{fact['target'].split('::')[-1]} ({fact['target_file']})"
+            targets = grouped.setdefault(fact["source"], [])
+            if target not in targets:
+                targets.append(target)
+        for source, targets in list(grouped.items())[:6]:
+            target_text = ", ".join(targets[:-1]) + " and " + targets[-1] if len(targets) > 1 else targets[0]
+            lines.append(f"• {source.split('::')[-1]} calls {target_text}.")
+        if len(grouped) > 6:
+            lines.append(f"• {len(grouped) - 6} additional callers are in the map.")
+    else:
+        imports = [f for f in facts if f["type"] == "imports" and f["file"] != f["target_file"]]
+        if imports:
+            for fact in imports[:6]:
+                lines.append(f"• {fact['file']} imports {fact['target_file']}.")
+        else:
+            lines.append("No cross-file calls or imports were resolved in the map.")
+    return "\n".join(lines)

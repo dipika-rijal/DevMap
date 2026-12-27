@@ -89,3 +89,23 @@ def retrieve_graph_context(
         "matched_nodes": matched_nodes,
         "facts": facts[:40],
     }
+
+
+def retrieve_module_context(graph: nx.MultiDiGraph, files: list[str]) -> dict:
+    """Collect facts originating in the requested module's files."""
+    selected = set(files)
+    nodes = [dict(data) for _, data in graph.nodes(data=True) if data.get("file") in selected]
+    facts = []
+    seen = set()
+    for node in nodes:
+        for edge in get_neighbors(graph, node["id"], direction="out"):
+            target = edge["node"]
+            key = (node["qualified_name"], edge["type"], target["qualified_name"])
+            if key in seen:
+                continue
+            seen.add(key)
+            facts.append({
+                "source": key[0], "type": key[1], "target": key[2],
+                "file": node["file"], "target_file": target["file"],
+            })
+    return {"matched_nodes": nodes, "facts": facts}

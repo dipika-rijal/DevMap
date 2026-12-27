@@ -1,4 +1,5 @@
 from pathlib import Path
+import ast
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
@@ -29,6 +30,8 @@ from .project import (
     validate_project_folder,
 )
 from .validation import validate_claims
+from .ai.context_retriever import retrieve_module_context
+from .ai.prompt_builder import build_module_summary
 
 app = FastAPI(title="DevMap Analyser")
 analysed_root: Path | None = None
@@ -64,6 +67,7 @@ class ChatRequest(BaseModel):
     question: str
     project_id: str | None = None
     focus_file: str | None = None
+    summary_files: list[str] | None = None
     model: str | None = None
     use_graph_context: bool = True
     allow_fallback: bool = True
@@ -156,17 +160,43 @@ def chat(request: ChatRequest):
     if graph is None:
         raise HTTPException(status_code=409, detail="Analyse a project before asking questions.")
 
+    summary_files = request.summary_files if request.use_graph_context else None
     if request.use_graph_context:
-        context = retrieve_graph_context(
+        context = retrieve_module_context(graph, summary_files) if summary_files is not None else retrieve_graph_context(
             graph,
             request.question,
             focus_file=request.focus_file,
         )
+        if summary_files is not None and analysed_project and analysed_root and (
+            not request.project_id or request.project_id == analysed_project["id"]
+        ):
+            descriptions = {}
+            for path in summary_files:
+                if path not in analysed_files:
+                    continue
+                try:
+                    tree = ast.parse((analysed_root / path).read_text(encoding="utf-8"))
+                except (OSError, UnicodeError, SyntaxError):
+                    continue
+                doc = ast.get_docstring(tree)
+                if doc:
+                    descriptions[path] = " ".join(doc.split("\n\n")[0].split())
+            context["file_descriptions"] = descriptions
         system_prompt, user_prompt = build_explanation_prompt(
             request.question,
             context,
             project_name=project_name,
         )
+        if summary_files is not None:
+            system_prompt += (
+                " Summarize only the requested module. Use plain language. "
+                "Return two sections headed Files and Connections. Give each file a short role, "
+                "then explain how the files collaborate. Distinguish inferred roles from verified calls. "
+                "Avoid listing every symbol or repeating paths outside the module as its own files."
+            )
+            user_prompt += f"\n\nModule files: {', '.join(summary_files)}"
+            for path, description in context.get("file_descriptions", {}).items():
+                user_prompt += f"\n{path}: {description}"
     else:
         context = {"matched_nodes": [], "facts": []}
         system_prompt, user_prompt = build_ungrounded_prompt(
@@ -188,7 +218,7 @@ def chat(request: ChatRequest):
         answer = llm_result["response"]
     elif request.allow_fallback and request.use_graph_context:
         fallback_used = True
-        answer = build_grounded_fallback(request.question, context)
+        answer = build_module_summary(context, summary_files) if summary_files is not None else build_grounded_fallback(request.question, context)
     else:
         fallback_used = False
         answer = ""
