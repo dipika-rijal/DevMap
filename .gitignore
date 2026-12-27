@@ -1,7 +1,9 @@
 node_modules/
 dist/
+dist-backend/
 dist-electron/
 build/
+build-backend/
 out/
 .env
 .env.*
